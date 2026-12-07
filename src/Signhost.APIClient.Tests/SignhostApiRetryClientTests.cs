@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -391,6 +393,75 @@ public class SignhostApiRetryClientTests
 		apiCall.Should().ThrowAsync<SignhostRestApiClientException>();
 	}
 
+	/// <summary>
+	/// Tests that a failing teams call is retried and the teams of
+	/// the successful call are returned.
+	/// </summary>
+	/// <returns>A <see cref="Task"/>.</returns>
+	[Fact]
+	public async Task When_Third_Call_Succeeds_GetTeamsAsync_Should_Return_The_Teams()
+	{
+		var handler = new RecordingHandler(
+			ErrorResponse(HttpStatusCode.InternalServerError),
+			ErrorResponse(HttpStatusCode.InternalServerError),
+			new HttpResponseMessage(HttpStatusCode.OK) {
+				Content = new StringContent(
+					"""[{ "Id": "0f8fad5b-d9cb-469f-a165-70867728950e", "Name": "Sales" }]""",
+					Encoding.UTF8,
+					"application/json"),
+			});
+		using var client = new SignhostApiRetryClient(settings, new HttpClient(handler));
+
+		var teams = await client.GetTeamsAsync();
+
+		teams.Should().ContainSingle()
+			.Which.Name.Should().Be("Sales");
+		handler.Requests.Should().HaveCount(3);
+	}
+
+	/// <summary>
+	/// Tests that a failing team assignment is retried with the same request.
+	/// </summary>
+	/// <returns>A <see cref="Task"/>.</returns>
+	[Fact]
+	public async Task When_Second_Call_Succeeds_SetTransactionTeamAsync_Should_Retry_The_Same_Request()
+	{
+		var handler = new RecordingHandler(
+			ErrorResponse(HttpStatusCode.InternalServerError),
+			new HttpResponseMessage(HttpStatusCode.NoContent));
+		using var client = new SignhostApiRetryClient(settings, new HttpClient(handler));
+
+		await client.SetTransactionTeamAsync(
+			"transactionId",
+			Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e"));
+
+		handler.Requests.Should().HaveCount(2)
+			.And.AllSatisfy(request => {
+				request.Method.Should().Be(HttpMethod.Put);
+				request.Uri.Should().Be("http://localhost/api/transaction/transactionId/team");
+				request.Body.Should().Be("""{"TeamId":"0f8fad5b-d9cb-469f-a165-70867728950e"}""");
+			});
+	}
+
+	/// <summary>
+	/// Tests that an unknown team is not retried, so the caller gets the
+	/// not found error at once.
+	/// </summary>
+	/// <returns>A <see cref="Task"/>.</returns>
+	[Fact]
+	public async Task When_Team_Is_Not_Found_SetTransactionTeamAsync_Should_Not_Retry()
+	{
+		var handler = new RecordingHandler(
+			ErrorResponse(HttpStatusCode.NotFound),
+			new HttpResponseMessage(HttpStatusCode.NoContent));
+		using var client = new SignhostApiRetryClient(settings, new HttpClient(handler));
+
+		Func<Task> apiCall = () => client.SetTransactionTeamAsync("transactionId", null);
+
+		await apiCall.Should().ThrowAsync<NotFoundException>();
+		handler.Requests.Should().ContainSingle();
+	}
+
 	/// <inheritdoc/>
 	public void Dispose()
 	{
@@ -413,6 +484,17 @@ public class SignhostApiRetryClientTests
 		documentFile.Dispose();
 	}
 
+	private static HttpResponseMessage ErrorResponse(HttpStatusCode statusCode)
+	{
+		// The API always sends a JSON body with errors; the client can't parse an empty one.
+		return new HttpResponseMessage(statusCode) {
+			Content = new StringContent(
+				"""{ "Message": "Error" }""",
+				Encoding.UTF8,
+				"application/json"),
+		};
+	}
+
 	private HttpMessageHandler SetupMockedHandler(
 		HttpStatusCode firstStatus,
 		HttpStatusCode secondStatus,
@@ -432,5 +514,49 @@ public class SignhostApiRetryClientTests
 			.ReturnsAsync(new HttpResponseMessage(statusCode: fourthStatus));
 
 		return mockHandler.Object;
+	}
+
+	private sealed class RecordedRequest
+	{
+		public RecordedRequest(HttpMethod method, string? uri, string? body)
+		{
+			Method = method;
+			Uri = uri;
+			Body = body;
+		}
+
+		public HttpMethod Method { get; }
+
+		public string? Uri { get; }
+
+		public string? Body { get; }
+	}
+
+	private sealed class RecordingHandler
+		: HttpMessageHandler
+	{
+		private readonly Queue<HttpResponseMessage> responses;
+
+		public RecordingHandler(params HttpResponseMessage[] responses)
+		{
+			this.responses = new Queue<HttpResponseMessage>(responses);
+		}
+
+		public List<RecordedRequest> Requests { get; } = new List<RecordedRequest>();
+
+		protected override async Task<HttpResponseMessage> SendAsync(
+			HttpRequestMessage request,
+			CancellationToken cancellationToken)
+		{
+			string? body = request.Content is null
+				? null
+				: await request.Content.ReadAsStringAsync(cancellationToken);
+			Requests.Add(new RecordedRequest(
+				request.Method,
+				request.RequestUri?.ToString(),
+				body));
+
+			return responses.Dequeue();
+		}
 	}
 }
