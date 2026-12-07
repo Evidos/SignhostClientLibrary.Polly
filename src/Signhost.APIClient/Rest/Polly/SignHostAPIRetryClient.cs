@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
 using System.Threading;
@@ -127,6 +128,26 @@ public class SignhostApiRetryClient
 	{
 		await retryPolicy.ExecuteAsync(
 			ct => client.DeleteTransactionAsync(transactionId, options, ct),
+			cancellationToken);
+	}
+
+	/// <inheritdoc />
+	public async Task<IReadOnlyList<Team>> GetTeamsAsync(
+		CancellationToken cancellationToken = default)
+	{
+		return await retryPolicy.ExecuteAsync(
+			ct => client.GetTeamsAsync(ct),
+			cancellationToken);
+	}
+
+	/// <inheritdoc />
+	public async Task SetTransactionTeamAsync(
+		string transactionId,
+		Guid? teamId,
+		CancellationToken cancellationToken = default)
+	{
+		await retryPolicy.ExecuteAsync(
+			ct => client.SetTransactionTeamAsync(transactionId, teamId, ct),
 			cancellationToken);
 	}
 
