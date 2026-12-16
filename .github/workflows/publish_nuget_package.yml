@@ -12,12 +12,15 @@ jobs:
   build:
     runs-on: windows-latest
     environment: dev
+    outputs:
+      has_tag: ${{ steps.tag.outputs.has_tag }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Check for Tag on Current Commit
+        id: tag
         run: |
           # Fetch all tags from the remote repository
           git fetch https://github.com/Evidos/SignhostClientLibrary.Polly.git --tags
@@ -28,11 +31,13 @@ jobs:
           if [ -z "$CURRENT_TAG" ]; then
             echo "No tag found on current commit. Skipping release steps."
             echo "HAS_TAG=false" >> $GITHUB_ENV
+            echo "has_tag=false" >> "$GITHUB_OUTPUT"
           else
             echo "Tag found on current commit: $CURRENT_TAG"
             # If the tag contains a "v", remove it to get the version (if needed)
             VERSION=${CURRENT_TAG#v}
             echo "HAS_TAG=true" >> $GITHUB_ENV
+            echo "has_tag=true" >> "$GITHUB_OUTPUT"
             echo "LATEST_VERSION=${VERSION}" >> $GITHUB_ENV
             echo "Version ${VERSION}"
           fi
@@ -42,7 +47,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.x'
+          dotnet-version: '11.x'
 
       - name: Clear NuGet Cache
         run: dotnet nuget locals all --clear
@@ -68,9 +73,28 @@ jobs:
           path: '**/*.nupkg'
         if: env.HAS_TAG == 'true' && github.ref == 'refs/heads/master'
 
+  publish:
+    needs: build
+    if: needs.build.outputs.has_tag == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    # The nuget.org trusted publishing policy only accepts this environment,
+    # which only allows deployments from master.
+    environment: release
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download NuGet Package
+        uses: actions/download-artifact@v8
+        with:
+          name: Nuget
+          path: nupkg
+
+      - name: NuGet login
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
       - name: Publish NuGet package to NuGet.org
-        run: |
-          dotnet nuget push '**/*.nupkg' --api-key ${{ secrets.NUGET_KEY }} --source https://api.nuget.org/v3/index.json
-        env:
-          POLLY_TEST: ${{ secrets.NUGET_KEY }}
-        if: env.HAS_TAG == 'true' && github.ref == 'refs/heads/master'
+        run: dotnet nuget push 'nupkg/**/*.nupkg' --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json
