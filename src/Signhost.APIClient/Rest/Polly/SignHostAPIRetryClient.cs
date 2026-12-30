@@ -212,7 +212,17 @@ public class SignhostApiRetryClient
 			.Or<TaskCanceledException>(ex => !ex.CancellationToken.IsCancellationRequested)
 			.WaitAndRetryAsync(
 				3,
-				retryAttempt =>
-					TimeSpan.FromMilliseconds(Math.Pow(10, retryAttempt)));
+				(retryAttempt, exception, _) => GetRetryDelay(retryAttempt, exception),
+				(_, _, _, _) => Task.CompletedTask);
+	}
+
+	private static TimeSpan GetRetryDelay(int retryAttempt, Exception exception)
+	{
+		if (exception is ConflictException { RetryAfter: { } retryAfter }) {
+			TimeSpan delay = retryAfter - DateTimeOffset.Now;
+			return delay > TimeSpan.Zero ? delay : TimeSpan.Zero;
+		}
+
+		return TimeSpan.FromMilliseconds(Math.Pow(10, retryAttempt));
 	}
 }

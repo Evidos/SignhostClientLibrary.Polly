@@ -1,7 +1,9 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -389,6 +391,29 @@ public class SignhostApiRetryClientTests
 		Func<Task> apiCall = () =>
 			allCallsFailClient.GetTransactionResponseAsync("Transaction Id");
 		apiCall.Should().ThrowAsync<SignhostRestApiClientException>();
+	}
+
+	[Fact]
+	public async Task When_a_conflict_has_RetryAfter_Then_the_retry_waits_for_it()
+	{
+		var mockHandler = new Mock<HttpMessageHandler>();
+		mockHandler
+			.Protected()
+			.SetupSequence<Task<HttpResponseMessage>>(
+				"SendAsync",
+				ItExpr.IsAny<HttpRequestMessage>(),
+				ItExpr.IsAny<CancellationToken>())
+			.ReturnsAsync(new HttpResponseMessage(HttpStatusCode.Conflict) {
+				Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(1)) },
+				Content = new StringContent("{}"),
+			})
+			.ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK));
+		using var client = new SignhostApiRetryClient(settings, new HttpClient(mockHandler.Object));
+		var stopwatch = Stopwatch.StartNew();
+
+		await client.DeleteTransactionAsync("Transaction Id");
+
+		stopwatch.Elapsed.Should().BeGreaterThan(TimeSpan.FromMilliseconds(900));
 	}
 
 	/// <inheritdoc/>

@@ -20,3 +20,7 @@ var settings = new SignhostApiClientSettings("YourAppKey", "apikey or usertoken"
 
 var retryClient = new SignhostApiRetryClient(settings);
 ```
+
+By default a failed call is retried up to three times. When the API answers
+`409 Conflict` with a `Retry-After` header, for example when deleting a
+transaction that is still being signed, the client waits that long first.
