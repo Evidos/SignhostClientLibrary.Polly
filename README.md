@@ -24,3 +24,12 @@ var retryClient = new SignhostApiRetryClient(settings);
 By default a failed call is retried up to three times. When the API answers
 `409 Conflict` with a `Retry-After` header, for example when deleting a
 transaction that is still being signed, the client waits that long first.
+
+It doesn't retry when the header asks for more than `MaxRetryAfter` (30 seconds
+by default), so you can schedule the retry yourself:
+
+```c#
+var retryClient = new SignhostApiRetryClient(settings) {
+	MaxRetryAfter = TimeSpan.FromSeconds(10),
+};
+```

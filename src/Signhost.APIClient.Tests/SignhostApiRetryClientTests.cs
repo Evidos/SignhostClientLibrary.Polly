@@ -416,6 +416,34 @@ public class SignhostApiRetryClientTests
 		stopwatch.Elapsed.Should().BeGreaterThan(TimeSpan.FromMilliseconds(900));
 	}
 
+	[Fact]
+	public async Task When_RetryAfter_exceeds_MaxRetryAfter_Then_the_conflict_is_not_retried()
+	{
+		var mockHandler = new Mock<HttpMessageHandler>();
+		mockHandler
+			.Protected()
+			.Setup<Task<HttpResponseMessage>>(
+				"SendAsync",
+				ItExpr.IsAny<HttpRequestMessage>(),
+				ItExpr.IsAny<CancellationToken>())
+			.ReturnsAsync(() => new HttpResponseMessage(HttpStatusCode.Conflict) {
+				Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(2)) },
+				Content = new StringContent("{}"),
+			});
+		using var client = new SignhostApiRetryClient(settings, new HttpClient(mockHandler.Object)) {
+			MaxRetryAfter = TimeSpan.FromSeconds(1),
+		};
+
+		Func<Task> act = () => client.DeleteTransactionAsync("Transaction Id");
+
+		await act.Should().ThrowAsync<ConflictException>();
+		mockHandler.Protected().Verify(
+			"SendAsync",
+			Times.Once(),
+			ItExpr.IsAny<HttpRequestMessage>(),
+			ItExpr.IsAny<CancellationToken>());
+	}
+
 	/// <inheritdoc/>
 	public void Dispose()
 	{

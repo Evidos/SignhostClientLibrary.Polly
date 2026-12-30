@@ -57,6 +57,13 @@ public class SignhostApiRetryClient
 		}
 	}
 
+	/// <summary>
+	/// Gets or sets the longest <c>Retry-After</c> the default policy waits for.
+	/// A conflict asking for a longer wait is thrown without retrying.
+	/// A custom policy ignores this value.
+	/// </summary>
+	public TimeSpan MaxRetryAfter { get; set; } = TimeSpan.FromSeconds(30);
+
 	/// <inheritdoc />
 	public async Task<Transaction> CreateTransactionAsync(
 		CreateTransactionRequest request,
@@ -199,13 +206,24 @@ public class SignhostApiRetryClient
 		}
 	}
 
-	private static AsyncPolicy GetDefaultPolicy()
+	private static TimeSpan GetRetryDelay(int retryAttempt, Exception exception)
+	{
+		if (exception is ConflictException { RetryAfter: { } retryAfter }) {
+			TimeSpan delay = retryAfter - DateTimeOffset.Now;
+			return delay > TimeSpan.Zero ? delay : TimeSpan.Zero;
+		}
+
+		return TimeSpan.FromMilliseconds(Math.Pow(10, retryAttempt));
+	}
+
+	private AsyncPolicy GetDefaultPolicy()
 	{
 		return Policy
 			.Handle<SignhostRestApiClientException>(ex =>
 				ex is not BadAuthorizationException &&
 				ex is not BadRequestException &&
-				ex is not NotFoundException)
+				ex is not NotFoundException &&
+				!AsksToWaitTooLong(ex))
 
 			// When an HttpClient times out it doesn't throw a TimeoutException like you'd expect.
 			// Instead it throws a TaskCanceledException, that's why we check the cancellation token.
@@ -216,13 +234,7 @@ public class SignhostApiRetryClient
 				(_, _, _, _) => Task.CompletedTask);
 	}
 
-	private static TimeSpan GetRetryDelay(int retryAttempt, Exception exception)
-	{
-		if (exception is ConflictException { RetryAfter: { } retryAfter }) {
-			TimeSpan delay = retryAfter - DateTimeOffset.Now;
-			return delay > TimeSpan.Zero ? delay : TimeSpan.Zero;
-		}
-
-		return TimeSpan.FromMilliseconds(Math.Pow(10, retryAttempt));
-	}
+	private bool AsksToWaitTooLong(Exception exception)
+		=> exception is ConflictException { RetryAfter: { } retryAfter } &&
+			retryAfter - DateTimeOffset.Now > MaxRetryAfter;
 }
